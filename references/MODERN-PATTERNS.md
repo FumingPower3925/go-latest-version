@@ -82,7 +82,7 @@ register(cmp.Compare)         // argument: fine
 ```
 
 In Go 1.27.0 the same inference inside a *composite literal element* crashes the compiler;
-write `cmp.Compare[int]` there. See [SKILL.md](../SKILL.md#function-type-inference-everywhere).
+write `cmp.Compare[int]` there. See [SKILL.md](../SKILL.md#go-127-syntax).
 
 ---
 
@@ -265,10 +265,18 @@ This replaces threading a fake `io.Reader` through the code and, in 1.27, the de
 
 ### Routing (1.22+)
 
-Patterns are in [SKILL.md](../SKILL.md#http-routing-122). Two rules that catch people out:
-precedence is by specificity rather than registration order (and a method-qualified pattern
-beats an unqualified one), and `{`/`}` are wildcard syntax, so a literal brace in a path
-must be escaped.
+```go
+mux := http.NewServeMux()
+mux.HandleFunc("GET /users", listUsers)          // GET also registers HEAD
+mux.HandleFunc("POST /users", createUser)
+mux.HandleFunc("GET /users/{id}", getUser)       // r.PathValue("id")
+mux.HandleFunc("GET /files/{path...}", serveAll) // rest of the path
+mux.HandleFunc("GET /health/{$}", health)        // exact, no prefix match
+```
+
+Two rules that catch people out: precedence is by specificity rather than registration
+order (and a method-qualified pattern beats an unqualified one), and `{`/`}` are wildcard
+syntax, so a literal brace in a path must be escaped.
 
 ### Protocol configuration (1.24+)
 
@@ -298,6 +306,15 @@ caps query parameters (10000, `GODEBUG=urlmaxqueryparams`) since 1.26.
 
 HTTP/2 servers honour RFC 9218 client priority signals from 1.27; set
 `Server.DisableClientPriority = true` for the old round-robin scheduling.
+
+### CSRF (1.25+)
+
+```go
+p := http.NewCrossOriginProtection()
+p.AddTrustedOrigin("https://myapp.example.com")
+http.ListenAndServe(":8080", p.Handler(mux))
+// GET/HEAD/OPTIONS always pass through.
+```
 
 ### Response bodies (1.27+)
 
@@ -625,7 +642,14 @@ os.CopyFS(dst, os.DirFS(src))
 
 ## Logging
 
-Handlers and `GroupAttrs` are in [SKILL.md](../SKILL.md#structured-logging-124--126).
+```go
+logger := slog.New(slog.NewMultiHandler(         // 1.26+
+    slog.NewJSONHandler(os.Stdout, nil),
+    slog.NewTextHandler(logFile, nil),
+))
+logger.Info("request", slog.GroupAttrs("http", attrs...)) // 1.25+
+```
+
 `GroupAttrs` matters because `slog.Group` takes `...any`, so building a group from a
 `[]slog.Attr` used to mean an allocation and a loop.
 
@@ -722,6 +746,8 @@ toolchain go1.27.0   // the toolchain to fetch if the local one is older
 godebug default=go1.27
 godebug tlsmlkem=0   // per-setting overrides, scoped to this module
 ```
+
+`go tool trace -http=:6060` binds localhost only from 1.27; pass `0.0.0.0:6060` deliberately.
 
 `go mod tidy` collapses `require` blocks to two (direct and indirect) for `go 1.27`
 modules, preserving attached comments. From 1.27 the `go` command also accepts a removed

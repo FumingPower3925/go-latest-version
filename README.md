@@ -21,9 +21,10 @@ the `go` directive in `go.mod`.
 
 | File | Purpose |
 | :--- | :--- |
-| `SKILL.md` | Always loaded: rules, old-to-new tables, core snippets, toolchain |
+| `SKILL.md` | Always loaded: rules, old-to-new tables, core snippets, toolchain, limits |
 | `references/MODERN-PATTERNS.md` | Worked examples per topic |
 | `references/DEPRECATED.md` | Deprecations, removals, GODEBUG, GOEXPERIMENT, platforms |
+| `references/RELEASES.md` | What each release added, free performance |
 
 ## Usage
 
