@@ -1,0 +1,115 @@
+name: Skill evaluator
+
+# Runs NVIDIA SkillEvaluator (Tier 1, static checks, no LLM and no API key) against the
+# skill payload: SKILL.md and references/. It needs no secrets; the workflow token is
+# read-only and credentials are not persisted.
+#
+# The skill lives at the repository root, but SkillEvaluator expects
+# skills/<name>/SKILL.md with the directory name equal to the frontmatter name, and the
+# repository's own CI tooling (.github/scripts) is not part of the skill. So the payload
+# is staged into a scratch workspace first.
+#
+# Pins (update together when moving to a newer SkillEvaluator release):
+#   SkillEvaluator 1.5.0 -- image digest from ci/bundles/1.5.0/release.json in
+#   https://github.com/NVIDIA/SkillEvaluator, tag v1.5.0. The image bundles the scanners
+#   (SkillSpector, Gitleaks, Bandit) at reviewed versions.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SKILLEVALUATOR_IMAGE: ghcr.io/nvidia/skillevaluator-tier1@sha256:5c75c7fbb74be9a5c38648031a15a29c6e7ac8a79234cb8c37edfa1ae580e011
+  SKILL_NAME: go-latest-version
+  MIN_SCORE: '70'
+
+jobs:
+  evaluate:
+    name: Evaluate skill
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stage the skill payload
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/skill-workspace"
+          rm -rf "$stage"
+          mkdir -p "$stage/skills/$SKILL_NAME"
+          cp SKILL.md "$stage/skills/$SKILL_NAME/"
+          cp -r references "$stage/skills/$SKILL_NAME/"
+          git -C "$stage" init --quiet
+          git -C "$stage" add -A
+          git -C "$stage" -c user.name=ci -c user.email=ci@localhost commit --quiet -m stage
+          echo "SKILL_WORKSPACE=$stage" >> "$GITHUB_ENV"
+
+      - name: Pull the pinned image without registry credentials
+        run: |
+          mkdir -p "$RUNNER_TEMP/anonymous-docker-config"
+          docker --config "$RUNNER_TEMP/anonymous-docker-config" pull "$SKILLEVALUATOR_IMAGE"
+
+      - name: Evaluate the skill
+        env:
+          SKILL_PATHS: skills
+          LLM_ENABLED: 'false'
+          SCAN_MODE: all
+          SCAN_WORKERS: '1'
+          SECURITY_BASELINES: 'false'
+          REPORT_IMAGE: ${{ env.SKILLEVALUATOR_IMAGE }}
+          REPORT_URL: ''
+          REPORT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          CALLER_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DIFF_BASE_SHA: ''
+          DIFF_HEAD_SHA: ''
+          POLICY_SOURCE_SHA: ''
+          LLM_PROVIDER: openai
+          LLM_MODEL: ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/skill-reports"
+          chmod 777 "$RUNNER_TEMP/skill-reports"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --read-only --tmpfs /tmp:rw,nosuid,noexec,size=1g \
+            --tmpfs /audit-tmp:rw,nosuid,noexec,mode=1777,size=1g --env TMPDIR=/audit-tmp \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=$SKILL_WORKSPACE,dst=/workspace,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/skill-reports,dst=/reports" \
+            --env SKILL_PATHS --env MIN_SCORE --env LLM_ENABLED --env LLM_PROVIDER --env LLM_MODEL \
+            --env SCAN_MODE --env DIFF_BASE_SHA --env DIFF_HEAD_SHA --env SCAN_WORKERS \
+            --env SECURITY_BASELINES --env POLICY_SOURCE_SHA --env CALLER_WORKFLOW_SHA \
+            --env GITHUB_ACTIONS --env REPORT_IMAGE --env REPORT_URL --env REPORT_RUN_URL \
+            --env REPORT_COMMIT \
+            "$SKILLEVALUATOR_IMAGE"
+
+      - name: Add the result to the workflow summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/skill-reports/summary.md" ]; then
+            cat "$RUNNER_TEMP/skill-reports/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'SkillEvaluator did not complete. Inspect the failed step above.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skill-evaluator-reports
+          path: ${{ runner.temp }}/skill-reports/
+          if-no-files-found: warn
+          retention-days: 14
